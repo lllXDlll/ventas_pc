@@ -1,0 +1,19 @@
+{
+  "escenario": "idempotencia",
+  "fecha": "2026-12-11T00:24:25.488Z",
+  "entorno": "produccion",
+  "conteos": {
+    "ordenes_unicas": 5,
+    "ordenes_duplicadas": 0,
+    "respuestas_inesperadas": 0
+  },
+  "latenciaMs": {
+    "p50": 2125.052,
+    "p90": 3903.4236800000003,
+    "p95": 3954.955,
+    "max": 4024.5002
+  },
+  "umbrales": {
+    "ok": true
+  }
+}

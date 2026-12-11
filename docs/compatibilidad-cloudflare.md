@@ -211,7 +211,7 @@ Después, el script borró todos los datos de la corrida.
 - **Respuesta del modelo:** respetó el presupuesto, eligió solo productos de la preselección y aprovechó las cantidades (2 discos), y las explicaciones salieron en español y por componente.
 - **`wrangler tail`** a veces no entrega el evento de `POST /asistente/recomendar` (muestreo). El motivo y los tokens de cada consulta también quedan en `uso_asistente`.
 
-## Pruebas de carga completas (Sprint 6, HU-37b, tareas 6.2 y 6.3, 2026-11-12)
+## Pruebas de carga completas (Sprint 6, HU-37b, tareas 6.2 y 6.3, 2026-11-12 y 2026-12-11)
 
 **Corrida local** (`wrangler dev --test-scheduled`, Postgres en Docker con `max_connections=400`; `RESERVA_TTL_MIN=1` y `PRUEBAS_HABILITADAS=true`). Los resúmenes están en `tests/k6/resultados/*-local-*.json`.
 
@@ -230,11 +230,38 @@ Después, el script borró todos los datos de la corrida.
 
 Todo en verde, y la base quedó sin los datos de las corridas.
 
+**Corrida en producción (tarea 6.3, 2026-12-11 00:24 UTC)** contra `xdtech-api.<cuenta>.workers.dev`, porque `api.xdtech.store` responde 429 a muchas peticiones desde una sola IP (prueba 4). `preparar.mjs` y `verificar.mjs` usaron el `DIRECT_URL` de Neon. Antes de lanzar k6 se comprobó que la API de producción servía el producto recién creado, es decir, que era la misma base. Los resúmenes están en `tests/k6/resultados/*-produccion-2026-12-11-*.json`.
+
+| Escenario | Resultado | Latencia del cliente desde Perú (p50 / p95 / máx.) |
+|---|---|---|
+| Concurrencia: 300 VUs sobre 5 unidades | **5** reservas, 295 sin stock, 0 inesperadas | 2,25 s / 3,14 s / 3,49 s |
+| Idempotencia: 5 clientes × 5 pagos simultáneos con la misma clave | **5** órdenes, una por cliente; 0 duplicadas, 0 inesperadas | 2,13 s / 3,95 s / 4,02 s |
+
+**Verificación en Postgres (Neon)** con `verificar.mjs`:
+- concurrencia: vendido 0 ≤ 5, stock 5 ≥ 0, Σ activas 5 ≤ 5 y 5 reservas activas;
+- idempotencia: vendido 5 ≤ 5, stock 0, Σ activas 0, 5 órdenes y como máximo 1 por cliente.
+
+Todo en verde. Después de borrar, una consulta de solo lectura encontró 0 usuarios `k6-%` y 0 productos `k6` (quedan los 19 productos del catálogo). Como estaba previsto (D7), la idempotencia consumió 5 números del correlativo de comprobantes.
+
+**CPU en producción** (`wrangler tail --format json`; 207 eventos capturados de ~340 por el muestreo, todos `ok` y sin excepciones), mediana (rango):
+
+| Operación | Muestras | CPU |
+|---|---|---|
+| `POST /reservas` 201 (concurrencia) | 5 | 21 ms (11–25) |
+| `POST /reservas` 201 (idempotencia) | 5 | 52 ms (17–88) |
+| `POST /reservas` 409 sin stock (concurrencia) | 147 | 68 ms (6–220) |
+| `POST /pagos/confirmar` 201 (original y repeticiones) | 24 | 100 ms (18–222) |
+| Durable Object `Inventario.reservar` | 19 | 0 ms (0–1) |
+
+Las corridas del 2026-11-12 contra producción (`*-produccion-2026-11-12-*.json`) dieron 300 y 5 respuestas inesperadas con latencia 0: k6 no recibió respuesta. No se usan como resultado.
+
+**A tener en cuenta:** bajo esta ráfaga, la CPU de `POST /reservas` y de `POST /pagos/confirmar` pasa de los 10 ms de la prueba 1. El Durable Object se queda en 0–1 ms, así que el costo está en el Worker: sesión, carrito y Postgres, con isolates fríos por la ráfaga. Ningún evento capturado terminó por límite de CPU (`outcome` siempre `ok`).
+
 **Hallazgo corregido:** antes del Sprint 6, una reconciliación sobre un almacén vacío dejaba el disponible en el stock físico (5 en lugar de 3), porque solo descontaba las reservas que conocía el propio objeto. Ahora descuenta la unión de esas y las `ACTIVA` vigentes de Postgres (design D5). Lo cubren `test/pruebas.int.test.ts`, `test/inventario.e2e.test.ts` y el escenario de pérdida.
 
 **Hallazgo corregido (e2e del Sprint 6):** `Inventario.consultarVarios` armaba un `IN (?, …)` con un parámetro por producto, y el SQLite de los Durable Objects admite como máximo 100 parámetros por consulta. El asistente consulta todo el catálogo activo, así que habría fallado al pasar de 100 productos activos. La base local de pruebas llegó a 111 y lo reveló. Ahora la lectura va por tandas de 100 (síncrona, sin romper la atomicidad de `reservar`), con una prueba de 250 productos en `test/inventario.e2e.test.ts`.
 
-## Revisión de seguridad (Sprint 6, tareas 7.1 a 7.3, 2026-11-12)
+## Revisión de seguridad (Sprint 6, tareas 7.1 a 7.3, 2026-11-12 y 2026-12-11)
 
 | Punto | Evidencia | Resultado |
 |---|---|---|
@@ -247,4 +274,7 @@ Todo en verde, y la base quedó sin los datos de las corridas.
 | Cookie de sesión | `scripts/seguridad-produccion.mjs`: `HttpOnly`, `Secure`, `SameSite=Lax` y `Domain=xdtech.store` | OK |
 | CORS | Un `Origin: https://ejemplo.invalid` no recibe `Access-Control-Allow-Origin`; `https://xdtech.store` recibe su origen y `Allow-Credentials: true` | OK |
 | Endpoint de pruebas | `POST /pruebas/inventario/vaciar` responde 404 en producción; la prueba unitaria falla si `PRUEBAS_HABILITADAS` aparece en `wrangler.jsonc` | OK |
+| Sesiones vencidas | `scripts/seguridad-produccion.mjs` con `DIRECT_URL` de Neon (2026-12-11): 0 sesiones vencidas hace más de un día (de 1 en total, la de la cuenta desechable, que el script borra al terminar) | OK |
+| IP real (repetición, 2026-12-11) | `/cdn-cgi/trace` dio `2800:200:ff80:240:…:1727`, y `wrangler tail` mostró la misma `cf-connecting-ip` en las 6 peticiones del script, incluido un `POST /auth/login` fallido (401) | OK |
+| Límite de inicio de sesión con `X-Forwarded-For` falso | `seguridad-produccion.mjs --limite-ip` (2026-12-11), con un correo inexistente distinto y `X-Forwarded-For: 203.0.113.<n>` distinto en cada intento: **429 en el intento 50**. Con `LIMITE_LOGIN_IP_MAX=50`, el login correcto del mismo script más 49 fallidos llenan el cupo. En `wrangler tail`, el 429 llega con `x-forwarded-for=203.0.113.50` y la `cf-connecting-ip` real: el límite usa la IP de Cloudflare y no la cabecera. Efecto lateral: el inicio de sesión desde esa IP quedó bloqueado 15 minutos | OK |
 | Secretos en el repositorio | gitleaks v8.30.1 sobre los 91 commits del historial: sin hallazgos. Con una clave falsa de Anthropic en un repositorio desechable, la regla `anthropic-api-key` la detecta y termina con código 1. Desde ahora corre en el job `verificar` | OK |

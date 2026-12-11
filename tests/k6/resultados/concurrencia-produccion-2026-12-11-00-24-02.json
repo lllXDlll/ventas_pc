@@ -1,0 +1,19 @@
+{
+  "escenario": "concurrencia",
+  "fecha": "2026-12-11T00:24:02.150Z",
+  "entorno": "produccion",
+  "conteos": {
+    "reservas_exitosas": 5,
+    "reservas_sin_stock": 295,
+    "respuestas_inesperadas": 0
+  },
+  "latenciaMs": {
+    "p50": 2245.57375,
+    "p90": 3002.6123100000004,
+    "p95": 3144.75653,
+    "max": 3486.6689
+  },
+  "umbrales": {
+    "ok": true
+  }
+}
