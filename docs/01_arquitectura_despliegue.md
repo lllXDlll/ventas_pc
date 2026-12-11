@@ -1,6 +1,6 @@
 # Arquitectura de despliegue
 
-> Documento de contexto para el agente. Complementa `00_parte_tecnica.md` (que manda ante cualquier diferencia) y no define historias. Todo lo marcado **a validar** se comprueba en el Sprint 0 y se registra en `docs/compatibilidad-cloudflare.md`.
+> **Estado final (Sprint 7, 2026-12-11).** Describe lo que está desplegado en producción y versionado en `apps/api/wrangler.jsonc`, `apps/web/wrangler.jsonc` y `.github/workflows/ci.yml`. Complementa `00_parte_tecnica.md`, que manda ante cualquier diferencia. Las mediciones están en `docs/compatibilidad-cloudflare.md` y el resumen de resultados en `docs/informe-final.md`.
 
 ## 1. Arquitectura de alto nivel
 
@@ -9,31 +9,35 @@
 ```mermaid
 flowchart LR
     U[Navegador del cliente] -->|HTTPS| CF[Red de Cloudflare<br/>DNS + CDN + TLS]
-    CF -->|xdtech.store| WEB[Frontend Next.js<br/>en Cloudflare]
-    CF -->|api.xdtech.store| API[Worker: API NestJS]
-    WEB -->|fetch con cookie| API
-    API -->|SQL por Hyperdrive, adapter-pg| PG[(Neon Postgres<br/>fuente de verdad)]
-    API -->|disponibilidad| AV{{Almacén de disponibilidad<br/>Durable Object Inventario}}
-    API -->|imágenes de producto| R2[(Cloudflare R2<br/>xdtech-imagenes)]
-    API -->|HTTPS| LLM[API del LLM]
-    CRON[Cron Triggers] -->|scheduled| API
-    GH[GitHub Actions] -->|wrangler deploy + migraciones| CF
-    GH -->|migraciones| PG
+    CF -->|xdtech.store| WEB[Worker xdtech-web<br/>Next.js con OpenNext]
+    CF -->|api.xdtech.store| API[Worker xdtech-api<br/>NestJS]
+    WEB -->|HTTPS: precarga en el servidor| API
+    API -->|SQL por Hyperdrive, adapter-pg| PG[(Neon Postgres us-east-2<br/>fuente de verdad)]
+    API -->|reservas atómicas| INV{{Durable Object Inventario<br/>un objeto, SQLite}}
+    API -->|límites de peticiones| LIM{{Durable Object Limites<br/>un objeto por clave}}
+    API -->|imágenes de producto| R2[(R2: xdtech-imagenes)]
+    API -->|HTTPS| AIG[AI Gateway] --> LLM[Anthropic]
+    CRON[Cron Triggers<br/>3 horarios] -->|scheduled| API
 ```
+
+El navegador llama a la API directamente (`credentials: 'include'`). El Worker del frontend también la llama, desde el servidor, para precargar el catálogo en el HTML. Los dos Workers no comparten bindings: el frontend no tiene acceso a Postgres, a los Durable Objects ni a R2.
 
 ### 1.2 Piezas
 
-| Pieza | Rol | Plataforma | Estado |
+Las cinco piezas de ejecución son los dos Workers, Neon por Hyperdrive, los Durable Objects y los Cron Triggers. R2 y AI Gateway son servicios auxiliares.
+
+| Pieza | Rol | Plataforma | Configuración |
 |---|---|---|---|
-| Cloudflare (DNS, CDN, TLS) | Entrada única para `xdtech.store` y `api.xdtech.store` | Cloudflare | Fijo |
-| Frontend | Next.js: catálogo, armador, carrito, panel | Cloudflare, con `@opennextjs/cloudflare` | Validado (Sprint 0) |
-| API | NestJS (adaptador Express) como Worker | Cloudflare Workers | Validado (Sprint 0) |
-| Base de datos | Postgres, fuente de verdad de stock, órdenes, sesiones y uso del asistente | Neon, por Cloudflare Hyperdrive (Prisma con `@prisma/adapter-pg`, caché desactivado) | Fijo y validado |
-| Almacén de disponibilidad | Disponible = físico − reservas activas, con reservas atómicas y TTL | Durable Object `Inventario` con SQLite (opción B) | Decidido en el Sprint 0 |
-| Imágenes de producto | Imagen opcional por producto, subida por el ADMIN | Cloudflare R2 (binding `IMAGENES`), servida por la API | Validado (Sprint 1.5) |
-| Tareas programadas | Expiración, reconciliación, limpieza de sesiones | Cron Triggers de Cloudflare | Fijo |
-| Proveedor de IA | Recomendaciones, detrás de la interfaz `ProveedorIA` | API externa del LLM | Fijo (proveedor intercambiable) |
-| CI/CD | Pruebas, migraciones y despliegue | GitHub Actions + Wrangler | Fijo |
+| Cloudflare (DNS, CDN, TLS) | Entrada única para `xdtech.store` y `api.xdtech.store` | Cloudflare | Zona `xdtech.store` |
+| Frontend | Next.js: catálogo, armador, carrito, asistente, compra, panel | Worker `xdtech-web` con `@opennextjs/cloudflare` | `apps/web/wrangler.jsonc` |
+| API | NestJS (adaptador Express) como Worker | Worker `xdtech-api` con Smart Placement | `apps/api/wrangler.jsonc` |
+| Base de datos | Postgres, fuente de verdad de stock, órdenes, sesiones y uso del asistente | Neon (`us-east-2`) por Hyperdrive `xdtech-neon`, caché desactivado; Prisma con `@prisma/adapter-pg` | Binding `HYPERDRIVE` |
+| Almacén de disponibilidad | Disponible = físico − reservas activas, con reservas atómicas y vencimiento | Durable Object `Inventario` con SQLite | Binding `INVENTARIO` |
+| Límites de peticiones | Contadores de registro e inicio de sesión | Durable Object `Limites` con SQLite | Binding `LIMITES` |
+| Tareas programadas | Expiración, reconciliación, limpieza de sesiones | Cron Triggers | `triggers.crons` |
+| Imágenes de producto | Imagen opcional por producto, subida por el ADMIN y servida por la API | R2 | Binding `IMAGENES` |
+| Proveedor de IA | Recomendaciones, detrás de la interfaz `ProveedorIA` | Anthropic a través de AI Gateway | Secretos `IA_GATEWAY_URL` y `CF_AIG_TOKEN` |
+| CI/CD | Verificación, e2e, migraciones y despliegue | GitHub Actions + Wrangler | `.github/workflows/ci.yml` |
 
 No hay cola de mensajes, balanceador propio, servidor siempre encendido ni monitor externo.
 
@@ -42,16 +46,19 @@ No hay cola de mensajes, balanceador propio, servidor siempre encendido ni monit
 1. **Postgres es la verdad; el almacén de disponibilidad es la vía rápida.** Si el almacén se pierde, se reconstruye desde Postgres.
 2. **Los Workers no guardan estado entre peticiones.** Nada en memoria: ni contadores, ni sesiones, ni cachés de stock.
 3. **La IA solo recomienda.** No participa en reservas ni en pagos, y toda recomendación pasa por el motor de reglas.
-4. **Cada decisión de plataforma se prueba antes de depender de ella** (Sprint 0).
+4. **Cada decisión de plataforma se probó antes de depender de ella** (Sprint 0, nueve pruebas, todas OK).
 
 ### 1.4 Dominios y red
 
 | Host | Destino | Mecanismo |
 |---|---|---|
-| `xdtech.store` | Frontend | Custom Domain del Worker del frontend; `www.xdtech.store` redirige con 308 |
-| `api.xdtech.store` | Worker de la API | Custom Domain del Worker |
+| `xdtech.store` | Worker del frontend | Custom Domain |
+| `www.xdtech.store` | Worker del frontend | Custom Domain; redirige con 308 a `xdtech.store` |
+| `api.xdtech.store` | Worker de la API | Custom Domain |
+| `xdtech-web.<cuenta>.workers.dev` | Worker del frontend | `workers_dev: true` (sin uso; la cookie de sesión no aplica a ese host) |
+| `xdtech-api.<cuenta>.workers.dev` | Worker de la API | `workers_dev: true`: el mismo Worker, con sus propios límites por IP. Se mantiene para repetir k6 contra producción sin el 429 del borde |
 
-- Ambos comparten el sitio `xdtech.store`, por lo que la cookie de sesión usa `Domain=.xdtech.store` y `SameSite=Lax`.
+- Ambos hosts comparten el sitio `xdtech.store`, por lo que la cookie de sesión usa `Domain=.xdtech.store` y `SameSite=Lax`.
 - CORS con credenciales solo para el origen del frontend.
 - La IP del cliente se lee de `CF-Connecting-IP`; `req.ip` no es fiable en Workers.
 
@@ -63,7 +70,7 @@ No hay cola de mensajes, balanceador propio, servidor siempre encendido ni monit
 sequenceDiagram
     participant C as Cliente
     participant A as API (Worker)
-    participant S as Almacén de disponibilidad
+    participant S as DO Inventario
     participant P as Postgres (Neon)
     C->>A: POST /reservas
     A->>S: expirar vencidas + reservar todo o nada
@@ -72,129 +79,165 @@ sequenceDiagram
     A-->>C: reserva con tiempo restante
     C->>A: POST /pagos (Idempotency-Key)
     A->>P: transacción: UPDATE stock ... WHERE cantidad >= n AND version = v
-    A->>P: crear orden (clave de idempotencia única)
+    A->>P: crear orden y comprobante (clave de idempotencia única)
     A->>S: cerrar reserva sin devolver stock
     A-->>C: orden confirmada
 ```
 
-**Asistente de IA:** el cliente indica presupuesto y uso, la API preselecciona candidatos con stock desde Postgres, llama al LLM (JSON), valida con el motor de reglas, reintenta una vez con los motivos de rechazo y, si falla o hay timeout, usa el armador determinístico. Registra todo en `uso_asistente`.
+**Reserva concurrente sobre el último stock**
 
-**Tareas programadas:** tres Cron Triggers invocan el handler `scheduled` del mismo Worker: expiración (cada minuto), reconciliación (cada 5 minutos) y limpieza de sesiones (diaria).
+```mermaid
+sequenceDiagram
+    participant C1 as Cliente 1
+    participant C2 as Cliente 2
+    participant A as API (instancias distintas)
+    participant S as DO Inventario (un solo hilo)
+    C1->>A: POST /reservas (1 unidad)
+    C2->>A: POST /reservas (1 unidad)
+    A->>S: reservar (C1)
+    A->>S: reservar (C2)
+    Note over S: atiende una llamada a la vez
+    S-->>A: C1: OK, disponible 1 → 0
+    S-->>A: C2: falta el producto (disponible 0)
+    A-->>C1: 201 reserva
+    A-->>C2: 409 sin stock
+```
+
+Medido: 300 reservas concurrentes sobre 5 unidades dan exactamente 5 (Sprint 0, Sprint 3 y Sprint 6 en producción).
+
+**Asistente de IA:** el cliente indica presupuesto y uso, la API preselecciona candidatos con stock desde Postgres, llama al modelo por AI Gateway (respuesta JSON), valida con el motor de reglas, reintenta una vez con los motivos de rechazo y, si falla o hay timeout, usa el armador determinístico. Registra todo en `uso_asistente`.
+
+**Tareas programadas:** tres Cron Triggers invocan el handler `scheduled` del mismo Worker:
+
+| Horario | Trabajo |
+|---|---|
+| `* * * * *` | `expirar`: libera las reservas vencidas |
+| `*/5 * * * *` | `reconciliar`: recalcula el disponible desde Postgres |
+| `0 4 * * *` | `limpiarSesiones`: borra sesiones vencidas y revocadas |
 
 ## 2. Arquitectura de bajo nivel
 
 ### 2.1 Worker de la API
 
-- `wrangler.jsonc`: nombre, `main: src/worker.ts`, `compatibility_date` ≥ `2026-08-04` (con esa fecha no hace falta el flag `nodejs_compat`), Custom Domain `api.xdtech.store`, bloque `triggers.crons` con los tres horarios, variables no secretas (`COOKIE_DOMAIN`, `FRONTEND_ORIGIN`, `SESSION_TTL_DAYS`).
-- `src/worker.ts`: crea una sola vez por instancia la aplicación NestJS, la expone con `createServer` de `node:http` y `httpServerHandler` de `cloudflare:node` (el puerto solo sirve como clave de enrutamiento), y exporta `{ fetch, scheduled }`.
-- El handler `scheduled` decide qué trabajo ejecutar según el cron que lo disparó: `expirar`, `reconciliar` o `limpiarSesiones`.
-- No hay `listen` real, `upgrade` ni WebSockets, ni `net.Server`.
-- **Límites del plan gratuito** (verificados en la documentación): 100 mil peticiones al día, 10 ms de CPU por petición, 50 subrequests, 128 MB, 5 Cron Triggers. Implicación de diseño: pocas consultas por petición, un solo script o método atómico por reserva y un hash de contraseñas medido contra los 10 ms.
+- `wrangler.jsonc`: `name: xdtech-api`, `main: src/worker.ts`, `compatibility_date: 2026-11-01` (sin flag `nodejs_compat`), Custom Domain `api.xdtech.store`, `workers_dev: true`, Smart Placement, Workers Logs (`observability.enabled`), los tres crons, los dos Durable Objects, R2 e Hyperdrive. Variables no secretas: cookie, origen del frontend, duración de la sesión, límites e IA.
+- `src/worker.ts`: crea una sola vez por instancia la aplicación NestJS y Prisma (en el ámbito global, para que su CPU cuente como arranque y no como petición), la expone con `createServer` de `node:http` y `httpServerHandler` de `cloudflare:node`, y exporta por defecto la clase `Api` (`WorkerEntrypoint` con `fetch` y `scheduled`) junto a las clases `Inventario` y `Limites`.
+- El handler `scheduled` elige el trabajo según el cron que lo disparó (`src/programadas/despacho.ts`; una prueba verifica que coincide con `wrangler.jsonc`).
+- No hay `listen` real, `upgrade`, WebSockets ni `net.Server`.
+- **Límites del plan gratuito:** ver la tabla del `README.md`, confirmada el 2026-12-11.
 
 ### 2.2 Capas dentro de la API
 
 ```
 Controladores (HTTP, DTOs, guardas de sesión y rol)
         │
-Servicios de dominio: catalogo, configuraciones, motor de reglas,
-                      carrito, reservas, ordenes, asistente, admin
+Módulos de dominio: catalogo, compatibilidad (motor de reglas), configuraciones,
+                   carrito, reservas, pagos, historial, notificaciones,
+                   asistente, admin (reglas y reportes; el catálogo y el stock
+                   del panel están en catalogo)
         │
 Puertos: DisponibleService (almacén), ProveedorIA, Prisma (Postgres)
 ```
 
-- El **motor de reglas** (6 reglas: SOCKET, RAM, POTENCIA, DIMENSIONES, FACTOR_FORMA, ALMACENAMIENTO) es código puro sin dependencias de infraestructura, con parámetros leídos de la base de datos.
-- `DisponibleService` es la única puerta al almacén de disponibilidad. Su implementación usa el Durable Object `Inventario`, y el resto del código no depende de ella: si hiciera falta el respaldo con Upstash, solo cambiaría esa implementación.
+- El **motor de reglas** (6 reglas: SOCKET, RAM, POTENCIA, DIMENSIONES, FACTOR_FORMA, ALMACENAMIENTO) es código puro sin dependencias de infraestructura. Sus parámetros y su estado activo se leen de la base y el ADMIN los edita desde el panel.
+- `DisponibleService` es la única puerta al almacén de disponibilidad. Si hiciera falta otro almacén, solo cambiaría su implementación.
 
 ### 2.3 Base de datos (Neon)
 
-- El Worker se conecta por **Hyperdrive** (binding `HYPERDRIVE`), creado con la cadena **directa** de Neon y el **caché de consultas desactivado**. La cadena vive en la configuración de Hyperdrive, no en el Worker. La misma cadena directa se usa para las migraciones en la CI (secreto `NEON_DIRECT_URL`).
-- Prisma: un `PrismaClient` por instancia del Worker y **una sola conexión `pg` por petición HTTP**. `enPeticion()` la abre con la primera consulta, todas las llamadas a `conPrisma()` de la petición la comparten, y se cierra con `waitUntil` al responder. En el Sprint 1 se midió que un inicio de sesión, con 3 consultas, abre una sola conexión.
-- Hyperdrive, plan gratuito: 100.000 consultas al día, ~20 conexiones al origen y consultas de hasta 60 s.
-- Las migraciones de Prisma se aplican en un paso de CI, nunca al arrancar el Worker.
-- Neon suspende el cómputo tras 5 minutos sin uso (la primera petición es más lenta); antes de la demo se despierta con una petición real. Plan gratuito: 100 CU-horas al mes.
+- El Worker se conecta por **Hyperdrive** (binding `HYPERDRIVE`), creado con la cadena **directa** de Neon y el **caché de consultas desactivado**. La cadena vive en Hyperdrive, no en el Worker. En local, `localConnectionString` apunta al Postgres de Docker.
+- Prisma: un `PrismaClient` por instancia y **una sola conexión `pg` por petición**, compartida por todas sus consultas y cerrada con `waitUntil` al responder.
+- Las migraciones de Prisma se aplican en el job `desplegar` de la CI con la cadena directa (secreto `NEON_DIRECT_URL`), nunca al arrancar el Worker.
+- Neon está en `us-east-2`. Se decidió mantenerlo ahí en el Sprint 7. El costo medido en latencia está en la deuda técnica del informe final.
+- Neon suspende el cómputo tras 5 minutos sin uso. La primera petición tarda ~0,9 s; `scripts/preparar-demo.mjs` lo despierta antes de la demo.
 - Tablas clave para la concurrencia: `stock` (con `version`), `reservas`, `reserva_items`, `ordenes` (con `clave_idempotencia` única), `sesiones`, `uso_asistente`.
 
-### 2.4 Almacén de disponibilidad: opción B elegida
+### 2.4 Almacén de disponibilidad
 
-En el Sprint 0 se eligió la **opción B**: 300 reservas concurrentes sobre 5 unidades dieron exactamente 5 en producción, con p95 de 383 ms en el objeto, 4 filas escritas y 1 subrequest por reserva. La opción A queda como respaldo no implementado. La tabla compara las dos tal como se plantearon.
+Se eligió en el Sprint 0 el **Durable Object `Inventario`** (opción B) frente a Upstash Redis con Lua (opción A, no implementada). Un solo objeto (`idFromName` fijo) atiende todas las reservas en un único hilo, así que `reservar` verifica todos los productos y descuenta todos o ninguno sin carreras.
 
-| | Opción A: Upstash Redis | Opción B: Durable Object |
-|---|---|---|
-| Acceso | HTTP/REST con `@upstash/redis` (`eval`/`evalsha`) | Binding al Durable Object `Inventario` |
-| Atomicidad | Script Lua que verifica todos los productos y descuenta todos o ninguno | Método `reservar` ejecutado en un solo hilo por el propio objeto |
-| Almacenamiento | Claves `disp:{productoId}`, `reserva:{id}` con TTL, `reservas:vencimientos` | Tablas SQLite `disponible`, `reservas`, `reserva_items` |
-| Expiración | `expirar.lua` | Método `expirar` |
-| Reconstrucción | `SET NX` desde Postgres; clave ausente = "no inicializado", nunca cero | Método `reconstruir` desde Postgres |
-| Cuota gratuita | 500 mil comandos al mes | 100 mil peticiones y 100 mil filas escritas al día (SQLite) |
-| Contadores de límite de peticiones | `INCR` + `EXPIRE` | En el mismo objeto u otro objeto dedicado |
-| Riesgo principal | Consumo de comandos y latencia por REST | Un solo objeto concentra toda la carga; probar con 300 concurrentes |
+| Aspecto | Implementación |
+|---|---|
+| Almacenamiento | Tablas SQLite `disponible`, `reservas`, `reserva_items` |
+| Expiración | Método `expirar`, llamado al reservar y por el cron de cada minuto |
+| Reconstrucción | Método `reconstruir` desde Postgres; producto ausente = "no inicializado", nunca cero |
+| Reconciliación | Cron de cada 5 minutos |
+| Costo por reserva | 1 subrequest y ~4 filas escritas |
 
-La elección se tomó con la regla de la sección 5.3 de `00_parte_tecnica.md` y está registrada en `docs/compatibilidad-cloudflare.md`.
+La elección siguió la regla de la sección 5.3 de `00_parte_tecnica.md` y está registrada en `docs/compatibilidad-cloudflare.md`.
 
 ### 2.5 Sesiones y límites de peticiones
 
 - Sesión: token opaco aleatorio en la cookie `xd_sesion` (`HttpOnly; Secure; SameSite=Lax; Domain=.xdtech.store`), 7 días. En Postgres se guarda solo su SHA-256 (tabla `sesiones`). El cierre de sesión la revoca y registra `revocada_en`, y el cron diario borra las vencidas y las revocadas hace más de un día. Sin JWT.
 - Roles: una guarda global de NestJS lee `@RequiereSesion()` y `@Roles()`. Todo `/admin` exige ADMIN, y una prueba recorre todas las rutas `/admin` registradas para que ninguna quede abierta.
-- Límites: registro por IP (5/hora), inicio de sesión por correo (5 fallos/15 min, se reinicia al acertar) y por IP (50/15 min), asistente por usuario (10/24 h contado desde `uso_asistente`). Los contadores de registro e inicio de sesión viven en el Durable Object `Limites`, uno por clave (`registro:ip:…`, `login:correo:…`, `login:ip:…`), con ventana fija y nunca en la memoria del Worker. La IP se lee de `CF-Connecting-IP`, agrupando las direcciones IPv6 por prefijo /64. Los valores se configuran con `LIMITE_REGISTRO_MAX`, `LIMITE_REGISTRO_VENTANA_MIN`, `LIMITE_LOGIN_CORREO_MAX`, `LIMITE_LOGIN_IP_MAX` y `LIMITE_LOGIN_VENTANA_MIN`. Al superar un límite, la API responde 429 con `Retry-After`.
+- Límites: registro por IP (5/hora), inicio de sesión por correo (5 fallos/15 min, se reinicia al acertar) y por IP (50/15 min), asistente por usuario (10/24 h contado desde `uso_asistente`). Los contadores de registro e inicio de sesión viven en el Durable Object `Limites`, un objeto por clave (`registro:ip:…`, `login:correo:…`, `login:ip:…`), con ventana fija. La IP se lee de `CF-Connecting-IP`, agrupando IPv6 por prefijo /64. Los valores se configuran con las variables `LIMITE_*`. Al superar un límite, la API responde 429 con `Retry-After`.
 
 ### 2.6 Frontend
 
-- Next.js desplegado en Cloudflare con OpenNext y Wrangler (validado en el Sprint 0). El build se hace en Linux (CI): en Windows falla por los enlaces simbólicos de pnpm.
-- Llama a la API con `credentials: 'include'` hacia `api.xdtech.store`; no guarda tokens en el navegador.
-- Por capas (Sprint 1.5): `app/` compone, `features/` lee datos con TanStack Query (con precarga en el servidor e hidratación), `components/` presenta y `lib/` ayuda. El catálogo, el inicio y el detalle llegan con datos en el HTML; los cambios de filtro se resuelven en el navegador sin volver a renderizar en el servidor.
-- Las imágenes de producto se piden a `api.xdtech.store/productos/:id/imagen/:archivo` (`<img>` sin optimizador: OpenNext está sin optimizador de imágenes). Cada imagen nueva tiene otra URL, así que la caché del navegador es inmutable.
-- Variable pública con la URL de la API definida en tiempo de compilación.
+- Next.js desplegado con OpenNext y Wrangler como Worker `xdtech-web`, sin bindings aparte de sus recursos estáticos (`ASSETS`). El build de OpenNext se hace en Linux (CI): en Windows falla por los enlaces simbólicos de pnpm. En local se usa `next build` y `next start`.
+- Llama a la API con `credentials: 'include'`; no guarda tokens en el navegador.
+- Por capas: `app/` compone, `features/` lee datos con TanStack Query (precarga en el servidor e hidratación), `components/` presenta y `lib/` ayuda.
+- Las imágenes de producto se piden a `api.xdtech.store/productos/:id/imagen/:archivo` (`<img>` sin optimizador). Cada imagen nueva tiene otra URL, así que la caché del navegador es inmutable.
+- `NEXT_PUBLIC_API_URL` fija la URL de la API al compilar.
 
 ### 2.7 CI/CD
 
 ```mermaid
 flowchart LR
-    PR[Push / PR] --> CI[Instalar, lint, pruebas<br/>Postgres como servicio]
-    CI --> B[Build]
-    B -->|rama principal| M[Migraciones con la cadena directa de Neon]
-    M --> D[wrangler deploy: API y frontend]
+    P[Push o PR] --> V[verificar<br/>gitleaks, formato, lint, tipos,<br/>unitarias y workerd, migraciones,<br/>integración, builds]
+    P --> E[e2e<br/>Playwright con Postgres de servicio]
+    V --> D
+    E --> D[desplegar · solo push a main]
+    D --> M[Migraciones en Neon] --> S[Semilla de categorías y reglas]
+    S --> DA[Desplegar la API] --> DW[Desplegar el frontend] --> H[Humo: /health/live]
 ```
 
-- Secretos de CI: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` y `NEON_DIRECT_URL` (cadena directa de Neon, solo para migraciones).
-- Secretos del Worker con `wrangler secret put`: solo la clave de la IA (Sprint 5). El Worker no necesita la cadena de Neon, que vive en Hyperdrive. Nada de secretos en el repositorio; `.dev.vars` fuera de git.
+- `verificar` y `e2e` corren en paralelo en cada push y PR. `desplegar` necesita los dos y solo corre con push a `main`.
+- Secretos de la CI: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` y `NEON_DIRECT_URL`.
+- Secretos del Worker de la API (`wrangler secret put`): `IA_GATEWAY_URL` y `CF_AIG_TOKEN`. El Worker del frontend no tiene secretos. Nada de secretos en el repositorio: `.dev.vars` y `.env` están fuera de git y gitleaks lo verifica en cada push.
 
 ### 2.8 Entornos
 
-| Entorno | API | Postgres | Almacén | Uso |
+| Entorno | API | Postgres | Durable Objects | Uso |
 |---|---|---|---|---|
-| Local | `wrangler dev` | Docker (`localConnectionString` de Hyperdrive) | Durable Object local de `wrangler dev` | Desarrollo y k6 |
-| CI | Pruebas de integración | Servicio Postgres | Durable Object dentro de workerd (Vitest) | Verificación |
-| Producción | Worker en `api.xdtech.store` | Neon por Hyperdrive | Durable Object `Inventario` | Demo |
+| Local | `wrangler dev` en `:8787` | Docker (`localConnectionString`) | Locales de `wrangler dev` | Desarrollo, e2e, k6 y respaldo de la demo |
+| CI | workerd (Vitest), Worker empaquetado y `wrangler dev` (e2e) | Servicio Postgres | Dentro de workerd | Verificación |
+| Producción | `api.xdtech.store` | Neon por Hyperdrive | `Inventario` y `Limites` | Uso real y demo |
 
-Plan de respaldo para la demo: backend con `wrangler dev` y Postgres en Docker local.
+El plan de respaldo de la demo (local completo, ensayado el 2026-12-11 en ~36 s) está en el `README.md`.
 
 ### 2.9 Salud y observabilidad
 
 - `GET /health/live`: sin dependencias, responde 200.
-- `GET /health/ready`: verifica Postgres y el almacén de disponibilidad (503 si falla); solo para CI y uso manual.
-- Registros de Workers consultables con Wrangler (`wrangler tail`, a validar). Sin monitor externo.
+- `GET /health/ready`: verifica Postgres y el almacén (503 con la dependencia que falla).
+- Workers Logs activado en los dos Workers (3 días de retención) y `wrangler tail` para seguir en vivo; las analíticas de Workers, Durable Objects e Hyperdrive se consultan por GraphQL. Sin monitor externo.
 
 ### 2.10 Seguridad en el despliegue
 
 - HTTPS de extremo a extremo gestionado por Cloudflare.
-- CORS restringido al origen del frontend; cookie `Secure` y `httpOnly`.
+- CORS restringido al origen del frontend; cookie `Secure` y `HttpOnly`.
 - Guardas de rol en todos los endpoints administrativos; validación de DTOs.
-- La clave del LLM solo existe como secreto del Worker.
-- Revisión final de que no haya secretos en el repositorio (Sprint 6).
+- Las credenciales de IA solo existen como secretos del Worker.
+- Las rutas `/pruebas` existen solo con `PRUEBAS_HABILITADAS`, que en producción está apagado (lo verifica una prueba `@humo`).
+- Revisión de seguridad y escaneo de secretos del Sprint 6 en `docs/compatibilidad-cloudflare.md`.
 
 ## 3. Riesgos de despliegue y respuesta
 
-| Riesgo | Efecto | Respuesta |
+| Riesgo | Medido | Respuesta |
 |---|---|---|
-| CPU por encima de 10 ms en la primera consulta de cada instancia (20–39 ms medidos) | Peticiones lentas o rechazadas bajo carga | Inicialización global de NestJS y Prisma (ya aplicada); vigilar con `wrangler tail` y con k6 en el Sprint 3 |
-| Hash de contraseñas excede 10 ms | Errores en login | PBKDF2 con 50.000 iteraciones (~6,5 ms medidos) |
-| Cuota del almacén (100.000 filas escritas al día) o de Hyperdrive (100.000 consultas al día) agotada | Reservas o consultas fallan | Pruebas de carga repetidas en local; una sola corrida contra producción; respaldo con Upstash detrás del mismo puerto |
-| 429 del borde de Cloudflare con muchas peticiones simultáneas desde una IP | Una prueba de carga desde una sola máquina no llega al Worker | Lanzarla contra `*.workers.dev` o ajustar la regla de la zona |
-| Neon dormido en la demo | Primera petición lenta | Despertar antes de empezar |
-| Pérdida de datos del almacén | Disponible incorrecto | Reconstrucción perezosa y reconciliación cada 5 minutos |
+| CPU por encima de 10 ms por petición | API p99 58–203 ms al día; ninguna petición cortada por CPU | Inicialización global de NestJS y Prisma. Si aparece `Exceeded CPU`, plan de pago de Workers |
+| Cuotas diarias agotadas (Workers, Hyperdrive, Durable Objects) | Pico de 12,5 % (peticiones de Workers, día de k6) | Pruebas de carga en local; una corrida por escenario contra producción |
+| 429 del borde con muchas peticiones desde una IP | Ocurre en `api.xdtech.store` | k6 contra `workers.dev` (por eso sigue activo) |
+| Neon suspendido al empezar la demo | ~0,9 s la primera petición | `scripts/preparar-demo.mjs` lo despierta y verifica todo |
+| Latencia por la distancia a Neon (`us-east-2`) | Ver deuda técnica del informe final | Migrar a `sa-east-1` como mejora |
+| Pérdida de datos del almacén | Escenario k6 de recuperación OK (Sprint 6) | Reconstrucción perezosa y reconciliación cada 5 minutos |
+| Producción caída durante la demo | — | Plan de respaldo local del `README.md` |
 
 ## 4. Orden de verificación
 
-1. Sprint 0: nueve pruebas de compatibilidad y decisión del caché (hechas; todas OK).
-2. Sprint 3: prueba k6 local (300 concurrentes sobre 5 unidades dan exactamente 5 reservas).
-3. Sprint 7: despliegue final, verificación de cookie entre subdominios, los tres Cron Triggers y la prueba de humo en producción.
+Después de cada despliegue a producción:
+
+1. **CI en verde:** `verificar`, `e2e` y `desplegar`, que termina con la prueba de humo de `/health/live`.
+2. **`node scripts/preparar-demo.mjs`:** `/health/ready` (despierta Neon), `/health/live`, catálogo con productos, portada en 200 y `www` en 308. Sale con código 1 y nombra la dependencia que falla.
+3. **Pruebas `@humo` de solo lectura:** `E2E_URL=https://xdtech.store pnpm test:e2e --grep @humo`.
+4. **Solo antes de una entrega o una demo:** la prueba de humo de escritura (`playwright.produccion.config.ts`), que registra, compra y limpia sus propios datos. Ver `docs/compatibilidad-cloudflare.md`.
+
+Historial de verificación por sprint: Sprint 0 (nueve pruebas de compatibilidad), Sprint 3 (k6 local de concurrencia), Sprint 6 (k6 y seguridad en producción) y Sprint 7 (inventario de producción, crons y humo de escritura en Chromium y Firefox).

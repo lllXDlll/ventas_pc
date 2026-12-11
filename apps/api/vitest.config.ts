@@ -48,7 +48,9 @@ export default defineConfig({
           },
         },
         // La primera petición inicializa NestJS; en un runner de CI frío puede pasar de 5 s.
-        test: { name: 'workers', include: ['test/**/*.e2e.test.ts'], testTimeout: 20_000 },
+        // La primera llamada a un Durable Object en un workerd nuevo tarda ~15 s en Windows
+        // y pasa de 20 s con los 22 archivos en paralelo (ensayo del Sprint 7): 60 s de margen.
+        test: { name: 'workers', include: ['test/**/*.e2e.test.ts'], testTimeout: 60_000 },
       },
       {
         // Integración: Postgres real (Docker en local, servicio en CI) y el Worker

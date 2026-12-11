@@ -8,6 +8,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { borrarCorrida } from '../compartido/limpieza.mjs';
 
 const archivo = join(dirname(fileURLToPath(import.meta.url)), 'datos.json');
 const {
@@ -76,19 +77,7 @@ try {
   }
 
   if (!process.argv.includes('--conservar')) {
-    await bd.query('BEGIN');
-    const usuarios = `SELECT id FROM usuarios WHERE correo LIKE $1`;
-    const patron = [`${corrida}-%`];
-    await bd.query(
-      `DELETE FROM comprobantes WHERE orden_id IN (SELECT id FROM ordenes WHERE usuario_id IN (${usuarios}))`,
-      patron,
-    );
-    await bd.query(`DELETE FROM ordenes WHERE usuario_id IN (${usuarios})`, patron);
-    await bd.query(`DELETE FROM reservas WHERE usuario_id IN (${usuarios})`, patron);
-    // Sesiones, carritos y notificaciones se borran en cascada con el usuario.
-    await bd.query(`DELETE FROM usuarios WHERE correo LIKE $1`, patron);
-    await bd.query('DELETE FROM productos WHERE id = $1', [productoId]);
-    await bd.query('COMMIT');
+    await borrarCorrida(bd, { patronCorreo: `${corrida}-%`, productoIds: [productoId] });
     rmSync(archivo);
     console.log(`datos de la corrida ${corrida} borrados`);
   }

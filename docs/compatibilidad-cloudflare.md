@@ -278,3 +278,47 @@ Las corridas del 2026-11-12 contra producción (`*-produccion-2026-11-12-*.json`
 | IP real (repetición, 2026-12-11) | `/cdn-cgi/trace` dio `2800:200:ff80:240:…:1727`, y `wrangler tail` mostró la misma `cf-connecting-ip` en las 6 peticiones del script, incluido un `POST /auth/login` fallido (401) | OK |
 | Límite de inicio de sesión con `X-Forwarded-For` falso | `seguridad-produccion.mjs --limite-ip` (2026-12-11), con un correo inexistente distinto y `X-Forwarded-For: 203.0.113.<n>` distinto en cada intento: **429 en el intento 50**. Con `LIMITE_LOGIN_IP_MAX=50`, el login correcto del mismo script más 49 fallidos llenan el cupo. En `wrangler tail`, el 429 llega con `x-forwarded-for=203.0.113.50` y la `cf-connecting-ip` real: el límite usa la IP de Cloudflare y no la cabecera. Efecto lateral: el inicio de sesión desde esa IP quedó bloqueado 15 minutos | OK |
 | Secretos en el repositorio | gitleaks v8.30.1 sobre los 91 commits del historial: sin hallazgos. Con una clave falsa de Anthropic en un repositorio desechable, la regla `anthropic-api-key` la detecta y termina con código 1. Desde ahora corre en el job `verificar` | OK |
+
+## Despliegue final (Sprint 7, HU-36c)
+
+### Inventario de producción (tarea 1.1, 2026-12-11)
+
+Solo lectura. Nada se cambió en producción para esta revisión.
+
+| Punto | Evidencia | Resultado |
+|---|---|---|
+| Secretos del Worker de la API | `wrangler secret list`: solo `CF_AIG_TOKEN` e `IA_GATEWAY_URL`, ninguna cadena de Neon (vive en Hyperdrive) | OK |
+| Secretos del Worker del frontend | `wrangler secret list`: ninguno (la URL de la API entra en el build como `NEXT_PUBLIC_API_URL`) | OK |
+| Hyperdrive | `wrangler hyperdrive get`: configuración `xdtech-neon` hacia Neon en `us-east-2`, base `neondb`, con `caching.disabled: true` | OK |
+| Variables no secretas | `apps/api/wrangler.jsonc`: `COOKIE_DOMAIN=.xdtech.store` y `FRONTEND_ORIGIN=https://xdtech.store`; tres crons declarados; `observability.enabled: true` | OK |
+| Dominios | `https://xdtech.store/` 200; `https://www.xdtech.store/` 308 hacia `https://xdtech.store/`; `https://api.xdtech.store/health/ready` 200 con `postgres: ok` y `almacen: ok` (0,70 s) | OK |
+| Despliegue desde `main` | Run 48706739792 (commit `74b5251`, 2026-12-11 03:34 UTC): en verde las migraciones en Neon, la semilla de categorías y reglas, el despliegue de la API y del frontend, y la prueba de humo | OK |
+| Endpoints de prototipo del Sprint 0 | `/__prueba/cookie` y `/__prueba/pbkdf2` responden 404 | OK, retirados |
+
+### Cron Triggers en producción (tarea 1.2, 2026-12-11)
+
+**Ventana en vivo** (`wrangler tail xdtech-api --format json`, 04:35:29–04:40:29 UTC):
+
+| Cron | Tarea | Ejecuciones | Resultado | Registro | CPU (ms) |
+|---|---|---|---|---|---|
+| `* * * * *` | `expirar` | 6 | todas `ok` | `resultado de tarea … expiradas: 0` | 2–70 (la primera y la última en isolates fríos) |
+| `*/5 * * * *` | `reconciliar` | 1 | `ok` | `resultado de tarea … corregidos: 0` | 14 |
+
+**Limpieza diaria** (Workers Logs, consulta de telemetría de solo lectura, ventana 03:59:30–04:01:30 UTC del 2026-12-11): el disparo `0 4 * * *` corrió a las 04:00:44 UTC con `outcome: ok` (CPU 31 ms, 117 ms de pared) y registró `tarea programada … limpiarSesiones` y `sesiones borradas … borradas: 0`. En la misma ventana aparecen también `* * * * *` (04:00:29 y 04:01:29) y `*/5 * * * *` (04:00:59), todos `ok`.
+
+Resultado: **OK**. Los tres Cron Triggers están activos en producción y cada uno ejecuta su tarea.
+
+### Prueba de humo de escritura en producción (tarea 2.4, 2026-12-11 04:54 UTC)
+
+`E2E_URL=https://xdtech.store pnpm exec playwright test -c playwright.produccion.config.ts`, con la `DIRECT_URL` de Neon. Resumen en `tests/produccion/resultados/humo-1796964847869.json`.
+
+| Navegador | Registro | Sesión (`GET /auth/me` desde la página) | Compra | Asistente | Cierre de sesión | Duración |
+|---|---|---|---|---|---|---|
+| Chromium 158.0.8127.18 | OK | 200, con el correo de la cuenta | OK, comprobante `XD-000006` | OK, **recomendada por IA** | OK: `/auth/me` 401 y `/cuenta/compras` lleva a `/ingresar` | 49,9 s |
+| Firefox 159.0 | OK | 200, con el correo de la cuenta | OK, comprobante `XD-000007` | OK, **recomendada por IA** | OK | 47,2 s |
+
+- **Cookie entre subdominios:** en los dos motores, la cookie que emite `api.xdtech.store` para `Domain=.xdtech.store` viaja en el `fetch` con credenciales desde `xdtech.store`.
+- **Datos propios:** la compra fue del producto "Fuente de prueba de humo" (2 unidades, una por navegador), creado por `tests/produccion/preparar.ts`. `limpiar.ts` borró 2 usuarios y 1 producto, y su comprobación dejó 0 y 0.
+- **Stock real intacto:** una consulta de solo lectura, antes y después, dio la misma huella del stock de los 19 productos reales (177 unidades) y 0 restos de humo.
+- **Costo y efectos laterales:** 2 consultas del asistente con la IA real (~US$0,10) y 2 números del correlativo de comprobantes (`XD-000006` y `XD-000007`).
+- **Verificación previa en local** (`wrangler dev` y `next start`, `HUMO_PERMITIR_OTRA_URL=1`): en verde en los dos navegadores, con el respaldo porque en local no hay secretos de IA. Una primera corrida falló en el paso del asistente por un localizador de la prueba (la insignia empieza con un espacio tras el ícono), no por la aplicación. Igual quedaron 0 cuentas, 0 productos y 0 órdenes: la limpieza tras una falla funciona.

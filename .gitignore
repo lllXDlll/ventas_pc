@@ -42,3 +42,6 @@ blob-report/
 
 # Datos de la corrida de k6 (sesiones de prueba)
 tests/k6/datos.json
+
+# Datos de la corrida de humo de producción (id de corrida y producto de prueba)
+tests/produccion/datos.json

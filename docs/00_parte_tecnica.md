@@ -40,9 +40,9 @@ Cloudflare es la plataforma, pero **ningún supuesto de compatibilidad se da por
 
 ### 2.1 Notas operativas y límites
 
-- **Workers, plan gratuito** (documentación de Cloudflare; reconfirmar antes de la demo): 100.000 peticiones al día (se reinicia a las 00:00 UTC), 10 ms de CPU por petición (la espera de red no cuenta, el hash de contraseñas sí), 50 subrequests por petición (cada `fetch` y cada llamada a un Durable Object cuentan; una reserva usa 1, medido en el Sprint 0), 128 MB de memoria, 5 Cron Triggers por cuenta, 64 MiB de tamaño del Worker sin comprimir.
+- **Workers, plan gratuito** (documentación de Cloudflare, confirmada el 2026-12-11; tabla con fuentes en `README.md`): 100.000 peticiones al día (se reinicia a las 00:00 UTC), 10 ms de CPU por petición (la espera de red no cuenta, el hash de contraseñas sí), 50 subrequests por petición (cada `fetch` y cada llamada a un Durable Object cuentan; una reserva usa 1, medido en el Sprint 0), 128 MB de memoria, 5 Cron Triggers por cuenta, 64 MiB de tamaño del Worker sin comprimir (desde el 2026-09-04 no hay límite del tamaño comprimido). Workers Logs: 200.000 eventos al día con 3 días de retención.
 - **Durable Objects, plan gratuito** (solo con almacenamiento SQLite): 100.000 peticiones al día, 13.000 GB-s de duración al día, 5 millones de filas leídas al día, 100.000 filas escritas al día y 5 GB almacenados. Una reserva de un producto escribe 4 filas (~25.000 reservas por día).
-- **Neon:** 100 CU-hours por proyecto al mes; el cómputo se suspende tras 5 min sin actividad y eso no se puede cambiar. La primera petición tras un rato sin tráfico despierta la base de datos; configurar un tiempo de espera de conexión razonable. La cadena directa de Neon se usa para Hyperdrive y para las migraciones (`DIRECT_URL`); el Worker no tiene ninguna cadena de conexión.
+- **Neon:** 100 CU-hours por proyecto al mes, 1 GB de almacenamiento y 5 GB de transferencia saliente al mes por proyecto (al superar el cómputo o la transferencia se suspende hasta el siguiente periodo; al superar el almacenamiento se bloquean las escrituras); el cómputo se suspende tras 5 min sin actividad y eso no se puede cambiar. La primera petición tras un rato sin tráfico despierta la base de datos; configurar un tiempo de espera de conexión razonable. La cadena directa de Neon se usa para Hyperdrive y para las migraciones (`DIRECT_URL`); el Worker no tiene ninguna cadena de conexión.
 - **Hyperdrive, plan gratuito:** 100.000 consultas al día (leídas o escritas; se reinicia a las 00:00 UTC y, al superarlo, las consultas fallan), ~20 conexiones al origen por configuración y consultas de hasta 60 s. El caché de consultas está **desactivado**, para que el stock y las sesiones se lean siempre actuales.
 - **Endpoints de salud:** `GET /health/live` (sin dependencias, responde 200) y `GET /health/ready` (verifica Postgres y el almacén de disponibilidad; 503 si alguno falla; solo para CI y uso manual). En Workers no hay arranque en frío de un servicio dormido, por lo que **no se necesita monitor externo**.
 - Docker queda para desarrollo local, pruebas de integración y pruebas de carga. El backend se ejecuta en local con `wrangler dev`.
@@ -282,6 +282,12 @@ Plan de recorte si el tiempo se acorta: mantener siempre concurrencia (Sprint 3)
 ### Deuda técnica registrada (Sprint 1.5)
 - **`productos.marca` admite nulos** para no romper la migración sobre datos existentes. La API la exige al crear y la semilla la completa; cuando todos los productos la tengan, se puede pasar a `NOT NULL`.
 - **Región de Neon (`us-east-2`) lejos de los Workers (São Paulo):** cada consulta suma ~150 ms y deja el rendimiento de Lighthouse móvil en 71–79 (objetivo 80). Decisión del desarrollador (Sprint 1.5): revisar la región en el Sprint 7; la opción es AWS `sa-east-1`.
+
+### Cierre (Sprint 7)
+- **Región de Neon: se mantiene en `us-east-2`** (decisión del desarrollador, 2026-12-11). Migrar exigía crear el proyecto en `sa-east-1`, copiar los datos y cambiar Hyperdrive y `NEON_DIRECT_URL` justo antes de la entrega. Queda como deuda técnica, con su medición (~150 ms por consulta, Lighthouse móvil 71–79), en `docs/informe-final.md`.
+- **Neon no se suspende y su cómputo se agota antes de fin de mes** (medido el 2026-12-11): el cron `expirar` escribe en Postgres cada minuto, así que Neon nunca pasa 5 minutos sin consultas. Gasta ~5,5 CU-hours al día (63,26 de 100 del 2026-11-30 al 2026-12-11) y se agotarían hacia el 2026-12-17. **No se corrige** (decisión del desarrollador): la sustentación es el 2026-12-12, antes de esa fecha. Corrección sugerida: que `expirar` solo toque Postgres cuando el Durable Object informe reservas vencidas y reconciliar cada 30 minutos.
+- **`workers_dev: true` se mantiene en la API** para repetir k6 contra producción sin el 429 del borde. Pasa por el mismo Worker y sus límites.
+- **Documentación de entrega:** `README.md`, `docs/informe-final.md`, `docs/manual.md`, `docs/demo.md` y `docs/01_arquitectura_despliegue.md` en estado final.
 - **Las imágenes las sirve el Worker de la API** (`GET /productos/:id/imagen/:archivo`) con caché inmutable del navegador. Si el consumo de peticiones del plan gratuito aprieta, se agrega `caches.default` o un dominio público para el bucket.
 
 ### Administración y endurecimiento (Sprint 6)
@@ -311,7 +317,7 @@ Plan de recorte si el tiempo se acorta: mantener siempre concurrencia (Sprint 3)
 - **Cómo apagar la IA:** `IA_HABILITADA="false"`, revocar el token o quitar la clave en el panel del gateway, o dejar que corte su límite de 20 por hora. En todos los casos el cliente recibe la configuración del respaldo, nunca un error.
 - **Sin `fallbacks` del servidor:** no está verificado que AI Gateway reenvíe el encabezado beta `server-side-fallback`. Un rechazo del modelo (`stop_reason: refusal`) cae al respaldo determinístico.
 - **Costo:** unos US$0,05 por consulta con Opus 5.5 (el doble con reintento). Lo acotan el límite por usuario y el del gateway.
-- **Tamaño del Worker:** con `@anthropic-ai/sdk` y `zod`, el bundle pasó de 1.949 a 2.294 KiB comprimido (9.390 KiB sin comprimir). Queda bajo los 3 MB comprimidos del plan gratuito, con ~650 KiB de margen.
+- **Tamaño del Worker:** con `@anthropic-ai/sdk` y `zod`, el bundle pasó de 1.949 a 2.294 KiB comprimido (9.390 KiB sin comprimir). Entonces quedaba bajo los 3 MB comprimidos del plan gratuito. Desde el 2026-09-04 ese límite ya no existe: solo cuenta el tamaño sin comprimir (64 MiB).
 - **Sin configurar** (local o sin secretos): el adaptador no llama a la red y el asistente responde con el respaldo (`IA_SIN_CONFIGURAR`).
 
 ### Pago simulado y comprobantes (Sprint 4)
@@ -327,17 +333,18 @@ Al cerrar el proyecto, RF-03 se reporta como "diferido con justificación", no c
 
 | Riesgo | Impacto | Mitigación |
 |---|---|---|
-| 10 ms de CPU por petición en el plan gratuito (hash de contraseñas, validaciones) | Peticiones rechazadas o lentas | Medido en el Sprint 0: NestJS y Prisma inicializados en el ámbito global, un `PrismaClient` por instancia y PBKDF2 con 50.000 iteraciones. Lo que aún pasa de 10 ms es la primera consulta de cada instancia (20–39 ms). Se vigila con `wrangler tail` y con el escenario de carga del Sprint 3 |
-| 100.000 consultas al día de Hyperdrive en el plan gratuito | Las consultas fallan hasta las 00:00 UTC | Pocas consultas por petición y por ejecución del cron de cada minuto (1.440 al día); vigilar el consumo antes de la demo |
+| 10 ms de CPU por petición en el plan gratuito (hash de contraseñas, validaciones) | Peticiones rechazadas o lentas | NestJS y Prisma inicializados en el ámbito global, un `PrismaClient` por instancia y PBKDF2 con 50.000 iteraciones. **Medido al cierre:** API p99 58–203 ms por día y, bajo la ráfaga de k6, `POST /pagos/confirmar` 100 ms de mediana; ninguna petición fue cortada por CPU. Si aparece `Exceeded CPU`, plan de pago de Workers |
+| **Cómputo de Neon (100 CU-hours al mes)** | Neon suspende la base hasta el siguiente periodo: la tienda deja de funcionar | **Medido al cierre:** 63,26 CU-hours del 2026-11-30 al 2026-12-11, porque el cron de cada minuto no deja que Neon se suspenda; se agotaría hacia el 2026-12-17. Aceptado hasta la sustentación (2026-12-12); corrección sugerida en la sección 10. Si ocurre, plan de respaldo local del `README.md` |
+| 100.000 consultas al día de Hyperdrive en el plan gratuito | Las consultas fallan hasta las 00:00 UTC | Pocas consultas por petición y por ejecución del cron. **Medido:** pico de 5.837 (5,8 %) el día de k6; base ~2.000 |
 | La protección del borde de Cloudflare responde 429 a muchas peticiones simultáneas desde una sola IP | Una prueba de carga lanzada desde una máquina no llega al Worker | En el Sprint 0, 300 peticiones simultáneas desde una IP recibieron 429 en `api.xdtech.store`. Las pruebas de carga se lanzan contra `*.workers.dev` o se ajusta la regla de la zona |
-| 100.000 peticiones al día en el plan gratuito | La API deja de responder a mitad del día | Pruebas de carga en local con `wrangler dev`; vigilar el consumo antes de la demo |
+| 100.000 peticiones al día en el plan gratuito | La API deja de responder a mitad del día | Pruebas de carga en local con `wrangler dev`. **Medido:** pico de 12.480 (12,5 %) el día de k6; base ~2.000–3.000, casi todo de los crons |
 | 50 subrequests por petición | Operaciones largas fallan | Pocas llamadas por operación; medir en el Sprint 0 |
-| El Durable Object único es un cuello de botella o supera las filas escritas al día | Reservas lentas o rechazadas | Medido en el Sprint 0: p95 383 ms con 300 concurrentes y 4 filas por reserva; repetir con el escenario k6 del Sprint 3. Respaldo: opción A (sección 5.1) detrás del mismo puerto |
+| El Durable Object único es un cuello de botella o supera las filas escritas al día | Reservas lentas o rechazadas | Medido: p95 383 ms con 300 concurrentes (Sprint 0); en k6 de producción el objeto usa 0–1 ms de CPU por reserva; pico de 358 filas escritas al día (0,4 %). Respaldo: opción A (sección 5.1) detrás del mismo puerto |
 | El almacén de disponibilidad pierde datos | Contadores de disponible incorrectos | Tabla de reservas en Postgres, reconstrucción perezosa por producto y reconciliación periódica |
-| Neon suspendido al primer acceso | Primera petición lenta | Tiempo de espera razonable en la conexión; calentar la base de datos antes de la demo |
+| Neon suspendido al primer acceso | Primera petición lenta (~0,9 s) | `scripts/preparar-demo.mjs` lo despierta y verifica cada dependencia antes de la demo |
 | La IA propone configuraciones inválidas | Mala experiencia | El motor de reglas siempre valida; un reintento con los motivos; respaldo determinístico |
 | La API de IA falla o se encarece | Asistente no disponible | Timeout, límite por usuario, proveedor intercambiable y respaldo determinístico |
-| Cambios en los planes gratuitos | Despliegue inestable | Confirmar límites antes de la demo; mantener la opción de ejecutar el backend con `wrangler dev` y Docker local |
+| Cambios en los planes gratuitos | Despliegue inestable | Límites confirmados el 2026-12-11 (tabla del `README.md`, revisar el día anterior a la demo). Plan de respaldo local ensayado: ~36 s desde cero |
 | El dominio es el único costo | `xdtech.store` no disponible al empezar | Comprarlo y configurar su DNS en Cloudflare antes del Sprint 0 |
 | Alcance excesivo para 8 semanas | Retrasos | Concurrencia y compra primero; reportes y refinamientos al final (plan de recorte en la sección 9) |
 

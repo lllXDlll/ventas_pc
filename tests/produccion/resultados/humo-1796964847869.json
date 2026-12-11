@@ -1,0 +1,23 @@
+{
+  "corrida": "humo-1796964847869",
+  "fecha": "2026-12-11T04:55:50.466Z",
+  "url": "https://xdtech.store",
+  "navegadores": [
+    {
+      "navegador": "chromium",
+      "version": "158.0.8127.18",
+      "pasos": ["registro", "inicio de sesión", "compra", "asistente", "cierre de sesión"],
+      "comprobante": "XD-000006",
+      "recomendacion": "IA",
+      "duracionMs": 49905
+    },
+    {
+      "navegador": "firefox",
+      "version": "159.0",
+      "pasos": ["registro", "inicio de sesión", "compra", "asistente", "cierre de sesión"],
+      "comprobante": "XD-000007",
+      "recomendacion": "IA",
+      "duracionMs": 47241
+    }
+  ]
+}
