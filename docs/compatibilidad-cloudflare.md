@@ -322,3 +322,9 @@ Resultado: **OK**. Los tres Cron Triggers están activos en producción y cada u
 - **Stock real intacto:** una consulta de solo lectura, antes y después, dio la misma huella del stock de los 19 productos reales (177 unidades) y 0 restos de humo.
 - **Costo y efectos laterales:** 2 consultas del asistente con la IA real (~US$0,10) y 2 números del correlativo de comprobantes (`XD-000006` y `XD-000007`).
 - **Verificación previa en local** (`wrangler dev` y `next start`, `HUMO_PERMITIR_OTRA_URL=1`): en verde en los dos navegadores, con el respaldo porque en local no hay secretos de IA. Una primera corrida falló en el paso del asistente por un localizador de la prueba (la insignia empieza con un espacio tras el ícono), no por la aplicación. Igual quedaron 0 cuentas, 0 productos y 0 órdenes: la limpieza tras una falla funciona.
+
+### Verificación después del despliegue final (tarea 5.2, 2026-12-11)
+
+- **CI** [48724824596](https://github.com/lllXDlll/ventas_pc/actions/runs/48724824596) sobre `8cc2340`: `verificar`, `e2e` y `desplegar` en verde.
+- **`node scripts/preparar-demo.mjs`:** todo OK. `/health/ready` 1.367 ms en el intento 1, `/health/live` 836 ms, catálogo 1.551 ms, frontend 2.387 ms y `www` con 308 en 652 ms.
+- **`@humo` de solo lectura** (`E2E_URL=https://xdtech.store E2E_API_URL=https://api.xdtech.store pnpm test:e2e --grep @humo`): 36 de 36 en 2,0 min. Una primera corrida sin `E2E_API_URL` dio 35 de 36: la prueba del endpoint de pruebas apuntó a `localhost:8787`.

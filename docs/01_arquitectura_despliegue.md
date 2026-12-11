@@ -237,7 +237,7 @@ Después de cada despliegue a producción:
 
 1. **CI en verde:** `verificar`, `e2e` y `desplegar`, que termina con la prueba de humo de `/health/live`.
 2. **`node scripts/preparar-demo.mjs`:** `/health/ready` (despierta Neon), `/health/live`, catálogo con productos, portada en 200 y `www` en 308. Sale con código 1 y nombra la dependencia que falla.
-3. **Pruebas `@humo` de solo lectura:** `E2E_URL=https://xdtech.store pnpm test:e2e --grep @humo`.
+3. **Pruebas `@humo` de solo lectura:** `E2E_URL=https://xdtech.store E2E_API_URL=https://api.xdtech.store pnpm test:e2e --grep @humo` (sin `E2E_API_URL`, la prueba del endpoint de pruebas apunta a `localhost:8787` y falla).
 4. **Solo antes de una entrega o una demo:** la prueba de humo de escritura (`playwright.produccion.config.ts`), que registra, compra y limpia sus propios datos. Ver `docs/compatibilidad-cloudflare.md`.
 
 Historial de verificación por sprint: Sprint 0 (nueve pruebas de compatibilidad), Sprint 3 (k6 local de concurrencia), Sprint 6 (k6 y seguridad en producción) y Sprint 7 (inventario de producción, crons y humo de escritura en Chromium y Firefox).

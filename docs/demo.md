@@ -35,10 +35,10 @@ Los nombres de pantalla y botón son los del `docs/manual.md`.
 
 | # | Recorrido | Estimado | Ensayo real |
 |---|---|---|---|
-| 1 | Cliente completo | 4 min | _pendiente_ |
-| 2 | Asistente de IA | 3 min | _pendiente_ |
-| 3 | Escenario de concurrencia | 4 min | _pendiente_ |
-| 4 | Panel administrativo | 4 min | _pendiente_ |
+| 1 | Cliente completo | 4 min | sin ensayo |
+| 2 | Asistente de IA | 3 min | sin ensayo |
+| 3 | Escenario de concurrencia | 4 min | sin ensayo |
+| 4 | Panel administrativo | 4 min | sin ensayo |
 
 ### Recorrido 1: cliente completo (4 min)
 

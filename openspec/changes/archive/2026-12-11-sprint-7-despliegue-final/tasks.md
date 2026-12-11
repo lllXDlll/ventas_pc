@@ -70,8 +70,8 @@
   - deuda técnica, incluida la región de Neon con su medición;
   - `workers.dev` (D9).
   - Se verifica comprobando que cada enlace del informe abre una sección o un archivo existente.
-- [ ] 4.4 `docs/manual.md`: recorridos del cliente y del administrador, con los nombres de pantalla y botón tomados de la aplicación. Se verifica recorriendo el manual en producción paso a paso; ningún nombre falta en la interfaz.
-- [ ] 4.5 `docs/demo.md`:
+- [ ] 4.4 **(Omitida por decisión del desarrollador, 2026-12-11: se cerró el sprint sin el recorrido del panel en producción ni el ensayo cronometrado.)** `docs/manual.md`: recorridos del cliente y del administrador, con los nombres de pantalla y botón tomados de la aplicación. Se verifica recorriendo el manual en producción paso a paso; ningún nombre falta en la interfaz.
+- [ ] 4.5 **(Omitida por decisión del desarrollador, 2026-12-11: se cerró el sprint sin el recorrido del panel en producción ni el ensayo cronometrado.)** `docs/demo.md`:
   - pasos previos: `preparar-demo.mjs`, revisión de los límites el día anterior y cuentas de demostración;
   - los cuatro recorridos con su duración;
   - el paso al respaldo local y la limpieza de humo como control.
@@ -83,7 +83,7 @@
   - la sección 10 registra la decisión de mantener Neon en `us-east-2`;
   - la sección 11 actualiza los riesgos con lo medido en el sprint.
   - Se verifica con `pnpm format:check` y `pnpm lint` en verde.
-- [ ] 5.2 Push a `main` con la CI en verde (verificar, e2e y desplegar). Después, `scripts/preparar-demo.mjs` y `@humo` de solo lectura contra producción (`E2E_URL=https://xdtech.store pnpm test:e2e --grep @humo`), en verde.
+- [x] 5.2 Push a `main` con la CI en verde (verificar, e2e y desplegar). Después, `scripts/preparar-demo.mjs` y `@humo` de solo lectura contra producción (`E2E_URL=https://xdtech.store pnpm test:e2e --grep @humo`), en verde.
 
 ## Workflow follow-up
 
