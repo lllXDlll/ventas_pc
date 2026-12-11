@@ -99,9 +99,11 @@ async function accesible(page: Page) {
     graves.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`),
   ).toEqual([]);
   await page.setViewportSize({ width: 360, height: 780 });
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
-  ).toBeLessThanOrEqual(0);
+  // El gráfico de Recharts se redimensiona con un ResizeObserver, después del cambio de
+  // viewport: hasta entonces conserva el ancho de escritorio. Se espera a que se ajuste.
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBeLessThanOrEqual(0);
 }
 
 const tarjeta = (page: Page, nombre: string) => page.getByRole('form', { name: nombre });
